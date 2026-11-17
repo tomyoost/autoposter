@@ -3,8 +3,8 @@ import { callGemini } from "../_shared/gemini.ts";
 import { getSetting } from "../_shared/db.ts";
 import {
   currentMonth,
+  claimFreeRepeat,
   enforcedLimit,
-  isFreeRepeat,
   licenseErrorStatus,
   photosHash,
   readAnalysesUsed,
@@ -407,10 +407,13 @@ Deno.serve(async (req) => {
     }
     const { license } = result;
 
-    // Dezelfde foto's binnen 10 minuten opnieuw: telt niet mee
+    // Is de gebruiker al weg voordat er iets is geteld of de AI is begonnen: stoppen, het kost niets.
+    if (req.signal.aborted) return json({ error: "Client went away", error_code: "CLIENT_GONE" }, 499);
+
+    // Dezelfde foto's binnen 10 minuten opnieuw: telt niet mee (hooguit 3 keer; de database telt zelf op)
     const month = currentMonth();
     const hash = await photosHash((imageList as string[]).slice(0, MAX_IMAGES_FOR_AI));
-    const freeRepeat = await isFreeRepeat(license.id, hash).catch(() => false);
+    const freeRepeat = await claimFreeRepeat(license.id, hash).catch(() => false);
 
     // Eén analyse reserveren (atomisch, op de server)
     const reservation = freeRepeat
@@ -541,10 +544,14 @@ Deno.serve(async (req) => {
     if (catalogId === null) catalogId = lexicalBestLeaf(tree, candidateIds, guess);
     const s2Ms = Date.now() - started - s1Ms;
 
-    // Is de gebruiker intussen weg (popup gesloten), dan telt deze analyse niet.
+    // Is de gebruiker intussen weg (popup gesloten)? De AI heeft het werk dan al gedaan en wij hebben ervoor
+    // betaald, dus de scan blijft meegeteld. Dezelfde foto's opnieuw binnen 10 minuten is gratis (herhaalscan),
+    // zodat weglopen de klant niets kost. Zo kan niemand onbeperkt analyses laten draaien door steeds de
+    // verbinding te verbreken.
     if (req.signal.aborted) {
-      if (reserved) await releaseUsage(reserved.licenseId, reserved.month, "analysis");
+      if (!freeRepeat) await rememberScan(license.id, hash).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
       reserved = null;
+      console.log(`[${requestId}] gebruiker weg na de analyse: ${freeRepeat ? "herhaalscan" : "meegeteld, herhaling gratis"}`);
       return json({ error: "Client went away", error_code: "CLIENT_GONE" }, 499);
     }
 
@@ -609,8 +616,8 @@ Deno.serve(async (req) => {
     };
 
     console.log(`[${requestId}] analyse klaar: stap 1 ${s1Model} ${s1Ms} ms, stap 2 ${s2Model || "lexicaal"} ${s2Ms} ms, boom ${tree.source}`);
-    await rememberScan(license.id, hash, freeRepeat).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
     if (freeRepeat) console.log(`[${requestId}] herhaalde scan, niet meegeteld`);
+    else await rememberScan(license.id, hash).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
     return json({ analysis, usage: usageView(license.tier, reservation.count), repeat: freeRepeat || undefined });
   } catch (error) {
     console.error(`[${requestId}] analyze-image fout:`, error instanceof Error ? error.message : error);

@@ -382,29 +382,29 @@ export async function photosHash(photos: string[]): Promise<string> {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** True als deze set foto's in de laatste 10 minuten al is meegeteld (en er nog gratis herhalingen over zijn). */
-export async function isFreeRepeat(licenseId: string, hash: string): Promise<boolean> {
-  const { data, error } = await db()
-    .from("analysis_repeats")
-    .select("created_at, repeats")
-    .eq("license_id", licenseId)
-    .eq("photos_hash", hash)
-    .maybeSingle();
-  if (error || !data) return false;
-  const age = Date.now() - new Date(data.created_at as string).getTime();
-  return age < REPEAT_WINDOW_MS && (data.repeats as number) < MAX_FREE_REPEATS;
+/**
+ * Eist één gratis herhaling op als deze set foto's in de laatste 10 minuten al is meegeteld en er nog
+ * herhalingen over zijn. De database telt zelf op, in één stap en vóór de AI-aanroep (claim_free_repeat):
+ * ook bij veel gelijktijdige verzoeken zijn er nooit meer dan MAX_FREE_REPEATS gratis.
+ * Bij een fout: false, dan telt de scan gewoon mee.
+ */
+export async function claimFreeRepeat(licenseId: string, hash: string): Promise<boolean> {
+  const { data, error } = await db().rpc("claim_free_repeat", {
+    p_license_id: licenseId,
+    p_photos_hash: hash,
+    p_window_seconds: REPEAT_WINDOW_MS / 1000,
+    p_max_repeats: MAX_FREE_REPEATS,
+  });
+  if (error) {
+    console.error("claim_free_repeat mislukt:", error.message);
+    return false;
+  }
+  return data === true;
 }
 
-/** Na een geslaagde analyse: een meegetelde scan start een nieuw venster, een gratis herhaling telt op. */
-export async function rememberScan(licenseId: string, hash: string, wasFreeRepeat: boolean): Promise<void> {
+/** Na een meegetelde scan: start een nieuw venster van 10 minuten voor gratis herhalingen met dezelfde foto's. */
+export async function rememberScan(licenseId: string, hash: string): Promise<void> {
   const table = db().from("analysis_repeats");
-  if (wasFreeRepeat) {
-    const { data } = await table.select("repeats").eq("license_id", licenseId).eq("photos_hash", hash).maybeSingle();
-    await db().from("analysis_repeats")
-      .update({ repeats: ((data?.repeats as number) ?? 0) + 1 })
-      .eq("license_id", licenseId).eq("photos_hash", hash);
-    return;
-  }
   await table.upsert({ license_id: licenseId, photos_hash: hash, created_at: new Date().toISOString(), repeats: 0 }, { onConflict: "license_id,photos_hash" });
   // Oude rijen van deze licentie opruimen (houdt de tabel klein)
   await db().from("analysis_repeats").delete().eq("license_id", licenseId).lt("created_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
