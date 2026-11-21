@@ -75,12 +75,17 @@ interface LicenseRow {
   gumroad_product_id: string | null;
   verified_at: string | null;
   status_reason: string | null;
+  created_at?: string | null;
 }
 
 interface ProductRow {
   product_id: string;
   default_tier: Tier;
   variant_tiers: Array<{ match: string; tier: Tier }> | null;
+  /** Eenmalige aankoop met een vaste looptijd (bundel): zoveel dagen na de aankoop stopt de betaalde tier. */
+  access_days: number | null;
+  /** Tier na afloop van access_days. Leeg = de sleutel vervalt dan helemaal. */
+  tier_after: Tier | null;
 }
 
 type GumroadOutcome =
@@ -152,6 +157,25 @@ function membershipEnd(p: Record<string, unknown>): Date | null {
   return new Date(Math.min(...dates.map((d) => d.getTime())));
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Einde van de vaste looptijd van een eenmalige aankoop (bundel met 1 maand Starter).
+ * Telt vanaf het aankoopmoment bij Gumroad; ontbreekt dat, dan vanaf het moment dat wij de sleutel voor het eerst zagen.
+ * null = dit product heeft geen vaste looptijd.
+ */
+export function fixedAccessEnd(product: Pick<ProductRow, "access_days">, p: Record<string, unknown>, firstSeen: string | null): Date | null {
+  const days = product.access_days;
+  if (!Number.isInteger(days) || (days as number) <= 0) return null;
+  const candidates = [p.sale_timestamp, p.created_at, firstSeen];
+  for (const v of candidates) {
+    if (typeof v !== "string" || v.length === 0) continue;
+    const start = new Date(v);
+    if (!Number.isNaN(start.getTime())) return new Date(start.getTime() + (days as number) * DAY_MS);
+  }
+  return new Date(Date.now() + (days as number) * DAY_MS);
+}
+
 function inactiveReason(p: Record<string, unknown>): string | null {
   if (p.refunded === true) return "refunded";
   if (p.chargebacked === true) return "chargeback";
@@ -165,10 +189,15 @@ function inactiveReason(p: Record<string, unknown>): string | null {
   return null;
 }
 
-async function verifyWithGumroad(key: string, preferredProductId: string | null, countUse: boolean): Promise<GumroadOutcome> {
+async function verifyWithGumroad(
+  key: string,
+  preferredProductId: string | null,
+  countUse: boolean,
+  firstSeen: string | null,
+): Promise<GumroadOutcome> {
   const { data, error } = await db()
     .from("gumroad_products")
-    .select("product_id, default_tier, variant_tiers")
+    .select("product_id, default_tier, variant_tiers, access_days, tier_after")
     .eq("is_active", true);
   const products = (data ?? []) as ProductRow[];
   if (error || products.length === 0) {
@@ -218,13 +247,28 @@ async function verifyWithGumroad(key: string, preferredProductId: string | null,
     }
 
     const purchase = body.purchase as Record<string, unknown>;
-    const reason = inactiveReason(purchase);
-    const end = membershipEnd(purchase);
+    let reason = inactiveReason(purchase);
+    let tier = tierForPurchase(product, purchase.variants);
+    let end = membershipEnd(purchase);
+
+    // Bundel: de betaalde tier geldt een vast aantal dagen vanaf de aankoop.
+    const fixedEnd = fixedAccessEnd(product, purchase, firstSeen);
+    if (fixedEnd && reason === null) {
+      if (fixedEnd.getTime() > Date.now()) {
+        if (!end || fixedEnd.getTime() < end.getTime()) end = fixedEnd;
+      } else if (product.tier_after) {
+        tier = product.tier_after; // looptijd voorbij: de sleutel werkt door op de lagere tier
+        end = null;
+      } else {
+        reason = "access period ended";
+      }
+    }
+
     return {
       kind: "found",
       active: reason === null,
       reason,
-      tier: tierForPurchase(product, purchase.variants),
+      tier,
       productId: product.product_id,
       saleId: (purchase.sale_id as string) || (purchase.id as string) || null,
       accessUntil: end && end.getTime() > Date.now() ? end.toISOString() : null,
@@ -247,7 +291,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
 
   const { data: found, error } = await db()
     .from("licenses")
-    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason")
+    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at")
     .eq("license_key", key)
     .maybeSingle();
   if (error) {
@@ -268,7 +312,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
   if (!row && cachedMiss && Date.now() - cachedMiss < NOT_FOUND_CACHE_MS) return fail("INVALID_LICENSE");
 
   // Bij activeren telt Gumroad het aantal activaties mee (zo zien we gedeelde sleutels).
-  const outcome = await verifyWithGumroad(key, row?.gumroad_product_id ?? null, opts.refresh === true);
+  const outcome = await verifyWithGumroad(key, row?.gumroad_product_id ?? null, opts.refresh === true, row?.created_at ?? null);
   const now = new Date().toISOString();
 
   if (outcome.kind === "unavailable") {
