@@ -86,6 +86,8 @@ interface ProductRow {
   access_days: number | null;
   /** Tier na afloop van access_days. Leeg = de sleutel vervalt dan helemaal. */
   tier_after: Tier | null;
+  /** De looptijd geldt één keer per koper: een latere aankoop van dezelfde koper krijgt meteen tier_after. */
+  once_per_buyer: boolean | null;
 }
 
 type GumroadOutcome =
@@ -98,6 +100,9 @@ type GumroadOutcome =
     saleId: string | null;
     accessUntil: string | null;
     uses: number | null;
+    /** Alleen bij producten met een vaste looptijd: aankoopmoment en een code van de koper (geen e-mailadres). */
+    purchasedAt?: string | null;
+    buyerHash?: string | null;
   }
   | { kind: "not_found" }
   | { kind: "unavailable" };
@@ -176,6 +181,42 @@ export function fixedAccessEnd(product: Pick<ProductRow, "access_days">, p: Reco
   return new Date(Date.now() + (days as number) * DAY_MS);
 }
 
+/**
+ * Onomkeerbare code van het e-mailadres van de koper, met de servicesleutel als geheim (HMAC-SHA-256).
+ * Alleen gebruikt om te zien of dezelfde koper de bundelmaand al had. Het e-mailadres zelf slaan we niet op.
+ */
+async function buyerHashFor(email: unknown): Promise<string | null> {
+  const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (typeof email !== "string" || !email.includes("@") || !secret) return null;
+  try {
+    const enc = new TextEncoder();
+    const hmacKey = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", hmacKey, enc.encode("bundel-koper:" + email.trim().toLowerCase()));
+    return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (e) {
+    console.error("kopercode niet te maken:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Had deze koper al een eerdere, niet terugbetaalde aankoop van een product met een vaste looptijd? */
+async function fixedAccessAlreadyUsed(buyerHash: string, key: string, purchasedAt: string, productIds: string[]): Promise<boolean> {
+  const { data, error } = await db()
+    .from("licenses")
+    .select("id")
+    .eq("buyer_hash", buyerHash)
+    .eq("is_active", true)
+    .neq("license_key", key)
+    .lt("purchased_at", purchasedAt)
+    .in("gumroad_product_id", productIds)
+    .limit(1);
+  if (error) {
+    console.error("eerdere bundelaankoop niet na te gaan:", error.message);
+    return false; // bij twijfel in het voordeel van de koper
+  }
+  return (data ?? []).length > 0;
+}
+
 function inactiveReason(p: Record<string, unknown>): string | null {
   if (p.refunded === true) return "refunded";
   if (p.chargebacked === true) return "chargeback";
@@ -197,7 +238,7 @@ async function verifyWithGumroad(
 ): Promise<GumroadOutcome> {
   const { data, error } = await db()
     .from("gumroad_products")
-    .select("product_id, default_tier, variant_tiers, access_days, tier_after")
+    .select("product_id, default_tier, variant_tiers, access_days, tier_after, once_per_buyer")
     .eq("is_active", true);
   const products = (data ?? []) as ProductRow[];
   if (error || products.length === 0) {
@@ -253,14 +294,26 @@ async function verifyWithGumroad(
 
     // Bundel: de betaalde tier geldt een vast aantal dagen vanaf de aankoop.
     const fixedEnd = fixedAccessEnd(product, purchase, firstSeen);
+    let purchasedAt: string | null = null;
+    let buyerHash: string | null = null;
     if (fixedEnd && reason === null) {
-      if (fixedEnd.getTime() > Date.now()) {
+      purchasedAt = new Date(fixedEnd.getTime() - (product.access_days as number) * DAY_MS).toISOString();
+      const running = fixedEnd.getTime() > Date.now();
+      let usedBefore = false;
+      if (product.once_per_buyer === true) {
+        buyerHash = await buyerHashFor(purchase.email);
+        if (buyerHash && running) {
+          const fixedIds = products.filter((x) => Number.isInteger(x.access_days)).map((x) => x.product_id);
+          usedBefore = await fixedAccessAlreadyUsed(buyerHash, key, purchasedAt, fixedIds);
+        }
+      }
+      if (running && !usedBefore) {
         if (!end || fixedEnd.getTime() < end.getTime()) end = fixedEnd;
       } else if (product.tier_after) {
-        tier = product.tier_after; // looptijd voorbij: de sleutel werkt door op de lagere tier
+        tier = product.tier_after; // looptijd voorbij of al eerder gehad: de sleutel werkt door op de lagere tier
         end = null;
       } else {
-        reason = "access period ended";
+        reason = usedBefore ? "fixed access already used by this buyer" : "access period ended";
       }
     }
 
@@ -273,6 +326,8 @@ async function verifyWithGumroad(
       saleId: (purchase.sale_id as string) || (purchase.id as string) || null,
       accessUntil: end && end.getTime() > Date.now() ? end.toISOString() : null,
       uses: typeof body.uses === "number" ? body.uses : null,
+      purchasedAt,
+      buyerHash,
     };
   }
   return unavailable ? { kind: "unavailable" } : { kind: "not_found" };
@@ -344,6 +399,8 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
         status_reason: outcome.reason,
         expires_at: outcome.accessUntil,
         ...(outcome.uses !== null ? { gumroad_uses: outcome.uses } : {}),
+        ...(outcome.purchasedAt ? { purchased_at: outcome.purchasedAt } : {}),
+        ...(outcome.buyerHash ? { buyer_hash: outcome.buyerHash } : {}),
       },
       { onConflict: "license_key" },
     )

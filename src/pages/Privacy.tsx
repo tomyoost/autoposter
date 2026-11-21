@@ -115,6 +115,11 @@ const PolicyNl = () => (
           ]}
         />
         <P>We bewaren geen e-mailadres. Dat heeft alleen Gumroad, het platform waar je de licentie koopt.</P>
+        <P>
+          Eén uitzondering: koop je een bundel met een maand Starter, dan bewaren we een onomkeerbare code die van je
+          e-mailadres is afgeleid, samen met de datum van je aankoop. Daarmee zien we of dezelfde koper die maand al
+          eerder kreeg. Het adres zelf bewaren we niet en we kunnen het uit die code niet teruglezen.
+        </P>
 
         <H3>Gebruiksgegevens</H3>
         <P>
@@ -295,6 +300,11 @@ const PolicyEn = () => (
           ]}
         />
         <P>We do not store an email address. Only Gumroad has it, as the platform where you buy the license.</P>
+        <P>
+          One exception: if you buy a bundle that includes a month of Starter, we store a one-way code derived from your
+          email address, together with the date of your purchase. It lets us see whether the same buyer already received
+          that month. We do not store the address itself and cannot read it back from that code.
+        </P>
 
         <H3>Usage data</H3>
         <P>
