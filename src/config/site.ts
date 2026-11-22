@@ -42,6 +42,24 @@ export const VINTED_DOMAINS = [
   "vinted.pt",
   "vinted.com",
   "vinted.co.uk",
+  // Added in extension 1.2.8.
+  "vinted.at",
+  "vinted.lu",
+  "vinted.ie",
+  "vinted.cz",
+  "vinted.sk",
+  "vinted.hu",
+  "vinted.ro",
+  "vinted.se",
+  "vinted.dk",
+  "vinted.fi",
+  "vinted.lt",
+  "vinted.lv",
+  "vinted.ee",
+  "vinted.hr",
+  "vinted.gr",
+  "vinted.si",
+  "vinted.com.au",
 ];
 
 export type Plan = {
