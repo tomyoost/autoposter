@@ -5,6 +5,8 @@
 const PARAMS = new URLSearchParams(location.search);
 const WELCOME = PARAMS.get('welcome') === '1';
 const FROM_OLD_VERSION = PARAMS.get('update') === '1';
+// Came here from the popup after the trial scans: stay on this page so the free key can be pasted
+const FROM_TRIAL = PARAMS.get('from') === 'trial';
 
 // Initialize
 document.addEventListener('DOMContentLoaded', async () => {
@@ -102,11 +104,27 @@ function setupEventListeners() {
 }
 
 async function checkExistingLicense() {
-  const result = await chrome.storage.local.get(['licenseValidated', 'licenseKey']);
-  
+  let result = await chrome.storage.local.get(['licenseValidated', 'licenseKey', 'licenseData']);
+  if (FROM_TRIAL) {
+    const subtitle = document.getElementById('subtitle');
+    if (subtitle) { subtitle.dataset.i18n = 'licenseSubtitleTrial'; subtitle.textContent = window.i18n.t('licenseSubtitleTrial'); }
+    return;
+  }
+
+  // Fresh install: try to start without a key (2 trial scans). If the server says no, the key steps stay as they are.
+  if (WELCOME && !FROM_OLD_VERSION && !(result.licenseValidated && result.licenseKey)) {
+    if (await ensureTrial()) {
+      await chrome.storage.local.set({ showOnboarding: true });
+      if (typeof trackEvent === 'function') trackEvent('trial_started', { welcome: true });
+      showWelcomeDone(true);
+      return;
+    }
+    result = await chrome.storage.local.get(['licenseValidated', 'licenseKey', 'licenseData']);
+  }
+
   if (result.licenseValidated && result.licenseKey) {
     // Already has a valid license: in the welcome tab say it is ready, in the popup go to the main screen
-    if (WELCOME && !FROM_OLD_VERSION) showWelcomeDone();
+    if (WELCOME && !FROM_OLD_VERSION) showWelcomeDone(!!(result.licenseData && result.licenseData.tier === 'trial'));
     else if (!WELCOME) window.location.href = 'popup.html';
   }
 }
@@ -175,7 +193,12 @@ async function handleActivation() {
   }
 }
 
-function showWelcomeDone() {
+function showWelcomeDone(trial = false) {
+  if (trial) {
+    const done = document.getElementById('welcomeDone');
+    done.dataset.i18n = 'welcomeTrialDone'; // keeps the right text when the language is switched
+    done.textContent = window.i18n.t('welcomeTrialDone');
+  }
   document.getElementById('welcome').hidden = true;
   document.getElementById('keyGroup').hidden = true;
   document.getElementById('activateBtn').hidden = true;

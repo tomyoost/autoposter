@@ -82,10 +82,10 @@ function setupEventListeners() {
   }
   
   // Upgrade buttons: one Gumroad membership product, the buyer picks Starter or Pro there
-  document.querySelectorAll('.upgrade-btn').forEach(btn => {
+  document.querySelectorAll('.pricing-card .btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      handleUpgrade();
+      if (btn.disabled || !btn.classList.contains('upgrade-btn')) return;
+      handleUpgrade(btn);
     });
   });
   
@@ -152,6 +152,7 @@ function updateCardStates(currentTier) {
     const cardIndex = tierOrder.indexOf(cardTier);
     
     btn.classList.remove('btn-primary', 'btn-secondary', 'btn-outline', 'current-btn', 'upgrade-btn');
+    delete btn.dataset.target;
     btn.disabled = false;
     btn.style.visibility = '';
     card.classList.remove('current');
@@ -161,6 +162,11 @@ function updateCardStates(currentTier) {
       btn.disabled = true;
       btn.classList.add('btn-outline', 'current-btn');
       card.classList.add('current');
+    } else if (cardTier === 'free' && currentTier === 'trial') {
+      // Trial scans without a key: the free plan needs a (free) key from Gumroad
+      btn.classList.add('upgrade-btn', 'btn-secondary');
+      btn.textContent = t('welcomeFreeBtn');
+      btn.dataset.target = 'free';
     } else if (cardIndex > currentIndex) {
       btn.classList.add('upgrade-btn');
       const tierName = t(`tier${cardTier.charAt(0).toUpperCase() + cardTier.slice(1)}`);
@@ -180,8 +186,9 @@ function updateCardStates(currentTier) {
   });
 }
 
-function handleUpgrade() {
-  chrome.tabs.create({ url: AP_CONFIG.GUMROAD.BUY_URL });
+function handleUpgrade(btn) {
+  const target = btn && btn.dataset ? btn.dataset.target : '';
+  chrome.tabs.create({ url: target === 'free' ? AP_CONFIG.GUMROAD.FREE_URL : AP_CONFIG.GUMROAD.BUY_URL });
 }
 
 function showLicenseMessage(text, type) {

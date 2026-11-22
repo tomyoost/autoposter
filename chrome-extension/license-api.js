@@ -57,6 +57,40 @@ function licenseDataFromResponse(data, previous = {}) {
   };
 }
 
+// First scans without a key. Asks the server once for a trial key for this install and stores it like any
+// other key. Returns true when a key is now stored. Never throws; a refusal is remembered so we ask only once,
+// a network failure is not (the next open tries again).
+async function ensureTrial() {
+  try {
+    const stored = await chrome.storage.local.get(['licenseKey', 'licenseValidated', 'installId', 'trialState']);
+    if (stored.licenseValidated && stored.licenseKey) return true;
+    if (stored.trialState) return false;
+    let installId = stored.installId;
+    if (!installId) {
+      installId = crypto.randomUUID();
+      await chrome.storage.local.set({ installId });
+    }
+    const response = await fetch(AP_CONFIG.START_TRIAL_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ installId })
+    });
+    let data = {};
+    try { data = (await response.json()) || {}; } catch { data = {}; }
+    if (response.status === 200 && data.valid === true && typeof data.licenseKey === 'string') {
+      const licenseData = licenseDataFromResponse({ ...data, tier: 'trial' });
+      await chrome.storage.local.set({ licenseKey: data.licenseKey, licenseValidated: true, licenseData, trialState: 'active' });
+      return true;
+    }
+    if (response.status >= 400 && response.status < 500) {
+      await chrome.storage.local.set({ trialState: `refused:${data.error_code || response.status}` });
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 // Human message for a failed check, in the current UI language.
 function licenseErrorMessage(result, t) {
   if (result.status === 0) return t('licenseNetworkError');

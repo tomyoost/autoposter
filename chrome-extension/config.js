@@ -10,6 +10,8 @@ const AP_CONFIG = (() => {
   return Object.freeze({
     SUPABASE_URL,
     VERIFY_LICENSE_URL: `${FUNCTIONS_URL}/verify-license`,
+    // First scans without a key: the server hands a new install a trial key (may be switched off server-side).
+    START_TRIAL_URL: `${FUNCTIONS_URL}/start-trial`,
     ANALYZE_IMAGE_URL: `${FUNCTIONS_URL}/analyze-image`,
     GENERATE_LISTING_URL: `${FUNCTIONS_URL}/generate-listing`,
     TRACK_EVENT_URL: `${FUNCTIONS_URL}/track-event`,
@@ -25,7 +27,7 @@ const AP_CONFIG = (() => {
     FEEDBACK_URL: 'https://forms.gle/qgcvXNHsqoaGqoSY8',
 
     // AI photo analyses per month, for display only (-1 = unlimited). The server enforces the real limits.
-    TIER_LIMITS: Object.freeze({ free: 5, starter: 200, pro: 1000 }),
+    TIER_LIMITS: Object.freeze({ trial: 2, free: 5, starter: 200, pro: 1000 }),
 
     // Vinted sites the extension works on (same list as host_permissions in manifest.json).
     VINTED_ORIGINS: Object.freeze([

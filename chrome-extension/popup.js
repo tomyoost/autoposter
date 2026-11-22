@@ -119,6 +119,13 @@ async function checkLicense() {
         refreshLicenseData(result.licenseKey);
         
         resolve(true);
+      } else if (await ensureTrial()) {
+        // No key yet: the server gave this install a trial key (first scans without a key)
+        const fresh = await chrome.storage.local.get(['licenseData']);
+        if (fresh.licenseData) licenseData = fresh.licenseData;
+        await chrome.storage.local.set({ showOnboarding: true });
+        if (typeof trackEvent === 'function') trackEvent('trial_started', { welcome: false });
+        resolve(true);
       } else {
         // Redirect to license page
         window.location.href = 'license.html';
@@ -223,9 +230,16 @@ function updateUsageBanner() {
     usageText.textContent = `${licenseData.usageCount} ${t('usageScans')} (${t('unlimited')})`;
     usageFill.style.width = '100%';
   } else {
-    usageText.textContent = t('usageOf')
+    usageText.textContent = t(licenseData.tier === 'trial' ? 'usageOfTrial' : 'usageOf')
       .replace('{used}', licenseData.usageCount)
       .replace('{limit}', licenseData.usageLimit);
+    // Paid access with an end date (bundle month, cancelled subscription): show until when
+    const until = licenseData.expiresAt && licenseData.tier !== 'free' && licenseData.tier !== 'trial'
+      ? new Date(licenseData.expiresAt) : null;
+    if (until && !Number.isNaN(until.getTime()) && until.getTime() > Date.now()) {
+      const lang = (window.i18n && typeof window.i18n.getCurrentLanguage === 'function' && window.i18n.getCurrentLanguage()) || 'en';
+      usageText.textContent += ` · ${t('usageUntil').replace('{date}', until.toLocaleDateString(lang === 'nl' ? 'nl-NL' : 'en-GB', { day: 'numeric', month: 'short' }))}`;
+    }
     const percentage = (licenseData.usageCount / licenseData.usageLimit) * 100;
     usageFill.style.width = `${Math.min(percentage, 100)}%`;
     if (percentage >= 100) {
@@ -272,8 +286,23 @@ function showLimitModal(kind = 'analysis') {
   const t = window.i18n.t;
   const title = modal.querySelector('h3');
   const text = modal.querySelector('.limit-modal-text');
-  if (title) title.textContent = t(kind === 'text' ? 'textLimitTitle' : 'limitReachedTitle');
-  if (text) text.textContent = t(kind === 'text' ? 'textLimitText' : 'limitReachedText');
+  const trial = licenseData.tier === 'trial';
+  const made = Number(licenseData.usageCount) || Number(licenseData.usageLimit) || 0;
+  const cta = modal.querySelector('.limit-modal-cta');
+  const primary = document.getElementById('modalUpgradeBtn');
+  if (trial) {
+    // End of the scans without a key: the next step is the free key, not a paid plan
+    if (title) title.textContent = t('trialLimitTitle').replace('{n}', made);
+    if (text) text.textContent = t('trialLimitText');
+    if (cta) cta.textContent = t('trialLimitCta');
+    if (primary) primary.textContent = t('welcomeFreeBtn');
+  } else {
+    if (title) title.textContent = t(kind === 'text' ? 'textLimitTitle' : 'limitReachedTitle');
+    if (text) text.textContent = kind === 'text' ? t('textLimitText')
+      : (made > 0 ? t('limitReachedCount').replace('{n}', made) : t('limitReachedText'));
+    if (cta) cta.textContent = t('limitReachedUpgrade');
+    if (primary) primary.textContent = t('upgradeNow');
+  }
   modal.style.display = 'flex';
 }
 
@@ -772,6 +801,13 @@ function setupEventListeners() {
   const modalCloseBtn = document.getElementById('modalCloseBtn');
   if (modalUpgradeBtn) modalUpgradeBtn.addEventListener('click', () => {
     hideLimitModal();
+    if (licenseData.tier === 'trial') {
+      // After the trial scans: open the free key page and show where to paste the key
+      if (typeof trackEvent === 'function') trackEvent('free_key_clicked', { source: 'limit_modal' });
+      chrome.tabs.create({ url: AP_CONFIG.GUMROAD.FREE_URL });
+      window.location.href = 'license.html?from=trial';
+      return;
+    }
     if (typeof trackEvent === 'function') trackEvent('upgrade_clicked', { source: 'limit_modal' });
     window.location.href = 'upgrade.html';
   });
