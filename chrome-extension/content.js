@@ -109,6 +109,7 @@ const translations = {
     step1Category: 'Stap 1/3: Categorie selecteren...',
     step2Fields: 'Stap 2/3: Velden invullen...',
     step3Done: 'Klaar!',
+    priceConverted: 'Prijs omgerekend uit euro (ongeveer). Controleer hem.',
     categoryNotFound: 'Categorie niet gevonden, selecteer handmatig',
     categorySelected: 'Categorie geselecteerd',
     searchingCategory: 'Categorie zoeken...',
@@ -146,6 +147,7 @@ const translations = {
     step1Category: 'Step 1/3: Selecting category...',
     step2Fields: 'Step 2/3: Filling fields...',
     step3Done: 'Done!',
+    priceConverted: 'Price converted from euros (approximate). Please check it.',
     categoryNotFound: 'Category not found, select manually',
     categorySelected: 'Category selected',
     searchingCategory: 'Searching category...',
@@ -2381,7 +2383,9 @@ async function handleVintedAutofill(data, skipImageUpload = false) {
   // Fill price
   if (data.lastPrice) {
     await waitForElement(selectors.priceField);
-    results.push({ ...fillField(selectors.priceField, data.lastPrice, t('price')), key: 'price' });
+    // Sites without the euro get a converted, rounded amount; the user is told to check it.
+    const local = AP_CONFIG.localPrice(location.origin, data.lastPrice);
+    results.push({ ...fillField(selectors.priceField, local.amount, t('price')), key: 'price', converted: local.converted });
   }
   
   return results;
@@ -2529,13 +2533,15 @@ async function handlePaste() {
       if (failedFields.length > 0) {
         // Partial success
         showNotification(
-          `✅ ${t('step3Done')}\n${t('filledFields')}: ${successfulFields.join(', ')}\n⚠️ ${t('manualFields')}: ${failedFields.join(', ')}`,
+          `✅ ${t('step3Done')}\n${t('filledFields')}: ${successfulFields.join(', ')}\n⚠️ ${t('manualFields')}: ${failedFields.join(', ')}`
+            + (results.some(r => r.key === 'price' && r.success && r.converted) ? `\n${t('priceConverted')}` : ''),
           'info',
           5000
         );
       } else {
         // Full success
-        showNotification(`✅ ${t('step3Done')} - ${successfulFields.join(', ')}`, 'success', 3000);
+        const priceNote = results.some(r => r.key === 'price' && r.success && r.converted) ? `\n${t('priceConverted')}` : '';
+        showNotification(`✅ ${t('step3Done')} - ${successfulFields.join(', ')}${priceNote}`, 'success', priceNote ? 7000 : 3000);
       }
     } else if (results.length > 0) {
       // All fields failed - use clipboard fallback
@@ -2561,7 +2567,8 @@ function buildFallbackText(data) {
   if (data.lastFormattedText) parts.push(data.lastFormattedText);
   if (data.lastPrice) {
     const priceLabel = currentLang === 'nl' ? 'Prijs' : 'Price';
-    parts.push(`${priceLabel}: €${data.lastPrice}`);
+    const local = AP_CONFIG.localPrice(location.origin, data.lastPrice);
+    parts.push(local.converted ? `${priceLabel}: ${local.amount} ${local.currency}` : `${priceLabel}: €${data.lastPrice}`);
   }
   return parts.join('\n\n');
 }
