@@ -4,15 +4,16 @@
 // Gumroad en onthoudt de uitkomst in public.licenses. Handmatige sleutels (source = 'manual') blijven werken.
 import { db, getSetting } from "./db.ts";
 
-export type Tier = "free" | "starter" | "pro";
+/** "trial" = de eerste scans zonder sleutel (start-trial); alle andere tiers horen bij een sleutel. */
+export type Tier = "trial" | "free" | "starter" | "pro";
 
 /** AI-analyses per maand zoals de klant ze ziet (-1 = onbeperkt). Standaard; de echte waarden staan in app_settings.tier_limits. */
-export const ANALYSIS_LIMITS: Record<Tier, number> = { free: 3, starter: 50, pro: -1 };
+export const ANALYSIS_LIMITS: Record<Tier, number> = { trial: 2, free: 3, starter: 50, pro: -1 };
 /** Tekstgeneraties (beschrijving/titel) per maand zoals de klant ze ziet (-1 = onbeperkt). */
-export const GENERATION_LIMITS: Record<Tier, number> = { free: 15, starter: 250, pro: -1 };
+export const GENERATION_LIMITS: Record<Tier, number> = { trial: 10, free: 15, starter: 250, pro: -1 };
 
 type LimitTable = { analysis: Record<Tier, number>; generation: Record<Tier, number> };
-const TIERS: Tier[] = ["free", "starter", "pro"];
+const TIERS: Tier[] = ["trial", "free", "starter", "pro"];
 
 /** Leest de grenzen uit app_settings (60 s cache). Zo gaan ze op de omzetdag in één update om, zonder nieuwe versie. */
 export async function loadTierLimits(): Promise<void> {
@@ -71,7 +72,7 @@ interface LicenseRow {
   tier: Tier;
   is_active: boolean;
   expires_at: string | null;
-  source: "manual" | "gumroad";
+  source: "manual" | "gumroad" | "trial";
   gumroad_product_id: string | null;
   verified_at: string | null;
   status_reason: string | null;
@@ -185,18 +186,24 @@ export function fixedAccessEnd(product: Pick<ProductRow, "access_days">, p: Reco
  * Onomkeerbare code van het e-mailadres van de koper, met de servicesleutel als geheim (HMAC-SHA-256).
  * Alleen gebruikt om te zien of dezelfde koper de bundelmaand al had. Het e-mailadres zelf slaan we niet op.
  */
-async function buyerHashFor(email: unknown): Promise<string | null> {
+/** Onomkeerbare code (HMAC-SHA-256) met de servicesleutel als geheim. null als het niet lukt. */
+export async function secretHash(label: string, value: string): Promise<string | null> {
   const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (typeof email !== "string" || !email.includes("@") || !secret) return null;
+  if (!secret || !value) return null;
   try {
     const enc = new TextEncoder();
     const hmacKey = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const sig = await crypto.subtle.sign("HMAC", hmacKey, enc.encode("bundel-koper:" + email.trim().toLowerCase()));
+    const sig = await crypto.subtle.sign("HMAC", hmacKey, enc.encode(label + ":" + value));
     return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
   } catch (e) {
-    console.error("kopercode niet te maken:", e instanceof Error ? e.message : e);
+    console.error("code niet te maken:", e instanceof Error ? e.message : e);
     return null;
   }
+}
+
+async function buyerHashFor(email: unknown): Promise<string | null> {
+  if (typeof email !== "string" || !email.includes("@")) return null;
+  return secretHash("bundel-koper", email.trim().toLowerCase());
 }
 
 /** Had deze koper al een eerdere, niet terugbetaalde aankoop van een product met een vaste looptijd? */
