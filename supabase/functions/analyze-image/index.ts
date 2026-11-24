@@ -62,6 +62,8 @@ interface Stage1 {
   cutCertainty?: string;
 }
 
+/** Hoogste aantal tekens aan categorieregels dat naar stap 2 mag (kostengrens). */
+const MAX_STAGE2_CHARS = 200_000;
 const TARGET_GROUPS = ["women", "men", "unisex_adult", "girls", "boys", "baby", "kids_unisex", "not_fashion"];
 // v2: wie het artikel draagt wordt in code beslist uit vaste bewijsvelden, niet uit één losse AI-keuze
 const AUDIENCE_CHOICES = ["auto", "women", "men", "kids"];
@@ -496,8 +498,12 @@ Deno.serve(async (req) => {
       rootIds = [ROOT_FOR[audience.group]];
     }
     // Onbekend: geen AI over de hele boom (te groot en traag), maar de noodkeuze over alle eindcategorieën
-    const skipAiChoice = rootIds.length === 0;
-    const { lines, ids: candidateIds } = leafLines(tree, skipAiChoice ? tree.roots : rootIds);
+    const { lines, ids: candidateIds } = leafLines(tree, rootIds.length === 0 ? tree.roots : rootIds);
+    // Grens op de lijst voor stap 2: de echte Vinted-boom geeft hooguit ±100.000 tekens (2 hoofdcategorieën).
+    // Een meegestuurde boom die groter is (misbruik of fout) gaat niet naar de AI, maar naar de noodkeuze.
+    const tooLong = lines.length > MAX_STAGE2_CHARS;
+    if (tooLong) console.warn(`[${requestId}] stap 2 overgeslagen: lijst ${lines.length} tekens (${tree.source})`);
+    const skipAiChoice = rootIds.length === 0 || tooLong;
     const guess = [str(s1.categoryGuess), str(s1.itemType)].filter(Boolean).join(" | ");
 
     let catalogId: number | null = null;
