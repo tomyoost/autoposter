@@ -56,6 +56,7 @@ export const MATERIALS: Record<string, number> = {
 
 const MAX_NODES = 8000;
 const MAX_TITLE = 120;
+const MAX_DEPTH = 12;
 
 function buildTree(nodes: unknown, source: CatalogTree["source"], lang: string): CatalogTree | null {
   if (!Array.isArray(nodes) || nodes.length === 0 || nodes.length > MAX_NODES) return null;
@@ -74,6 +75,15 @@ function buildTree(nodes: unknown, source: CatalogTree["source"], lang: string):
     else roots.push(node.id);
   }
   if (roots.length === 0 || roots.length > 30) return null;
+  // Diepte en kringen nakijken zonder recursie: de echte Vinted-boom is 5 niveaus diep.
+  // Een boom dieper dan MAX_DEPTH of met een kring (knoop die naar zichzelf wijst) is onbruikbaar.
+  let reached = 0;
+  const stack: Array<[number, number]> = roots.map((id) => [id, 1]);
+  while (stack.length) {
+    const [id, depth] = stack.pop()!;
+    if (depth > MAX_DEPTH || ++reached > byId.size) return null;
+    for (const c of byId.get(id)!.children) stack.push([c, depth + 1]);
+  }
   return { source, lang, byId, roots };
 }
 
@@ -123,15 +133,18 @@ export function topLevelOverview(tree: CatalogTree): string {
 export function leafLines(tree: CatalogTree, rootIds: number[]): { lines: string; ids: Set<number> } {
   const ids = new Set<number>();
   const lines: string[] = [];
-  const walk = (id: number) => {
+  // Zonder recursie en met een diepte- en aantalgrens, zodat een rare boom de server niet kan laten vastlopen.
+  const stack: Array<[number, number]> = [...rootIds].reverse().map((id) => [id, 1]);
+  let visited = 0;
+  while (stack.length && visited++ <= tree.byId.size) {
+    const [id, depth] = stack.pop()!;
     const n = tree.byId.get(id);
-    if (!n) return;
+    if (!n || depth > MAX_DEPTH) continue;
     if (n.children.length === 0) {
       ids.add(id);
       lines.push(`${id}: ${pathOf(tree, id).join(" > ")}`);
-    } else n.children.forEach(walk);
-  };
-  rootIds.forEach(walk);
+    } else for (let i = n.children.length - 1; i >= 0; i--) stack.push([n.children[i], depth + 1]);
+  }
   return { lines: lines.join("\n"), ids };
 }
 

@@ -368,6 +368,9 @@ Deno.serve(async (req) => {
 
   const requestId = crypto.randomUUID().slice(0, 8);
   let reserved: { licenseId: string; month: string } | null = null;
+  // Na een betaalde stap 1: wie en welke foto's, zodat een fout daarna de scan als herhaalscan bewaart.
+  let paidLicenseId: string | null = null;
+  let paidHash: string | null = null;
 
   try {
     const parsed = await readJson(req, 16 * 1024 * 1024);
@@ -487,6 +490,13 @@ Deno.serve(async (req) => {
       return aiError(language, lastCode, lastStatus);
     }
     const s1Ms = Date.now() - started;
+    // Stap 1 is gelukt en betaald: vanaf hier geeft een fout de scan niet meer terug (anders kan iemand met
+    // een rare invoer onbeperkt betaalde AI-aanroepen doen). Dezelfde foto's opnieuw is wel gratis (herhaalscan).
+    if (reserved) {
+      paidLicenseId = license.id;
+      paidHash = hash;
+    }
+    reserved = null;
 
     // ---------- Stap 2: de exacte categorie uit de echte Vinted-lijst ----------
     // Hoofdcategorieën uit stap 1: id's, of (soms) namen
@@ -622,6 +632,7 @@ Deno.serve(async (req) => {
   } catch (error) {
     console.error(`[${requestId}] analyze-image fout:`, error instanceof Error ? error.message : error);
     if (reserved) await releaseUsage(reserved.licenseId, reserved.month, "analysis");
+    else if (paidLicenseId && paidHash) await rememberScan(paidLicenseId, paidHash).catch(() => {});
     return json({ error: "Unknown error", error_code: "UNKNOWN_ERROR" }, 500);
   }
 });
