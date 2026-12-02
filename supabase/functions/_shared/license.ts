@@ -76,6 +76,9 @@ interface LicenseRow {
   verified_at: string | null;
   status_reason: string | null;
   created_at?: string | null;
+  /** Handmatige sleutel met een vaste looptijd (bijvoorbeeld een gratis maand voor een maker). */
+  access_days?: number | null;
+  tier_after?: Tier | null;
 }
 
 interface ProductRow {
@@ -137,6 +140,42 @@ function fromRow(row: LicenseRow): ResolveResult {
   if (!row.is_active) return fail("LICENSE_INACTIVE");
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return fail("LICENSE_EXPIRED");
   return { ok: true, license: { id: row.id, tier: row.tier, expiresAt: row.expires_at } };
+}
+
+/**
+ * Handmatige sleutel met een vaste looptijd: de looptijd start bij het eerste gebruik (niet bij het aanmaken),
+ * en na afloop werkt de sleutel door op tier_after. Zonder access_days gedraagt de sleutel zich zoals altijd.
+ */
+async function resolveManual(row: LicenseRow): Promise<ResolveResult> {
+  const days = row.access_days;
+  if (!row.is_active || !Number.isInteger(days) || (days as number) <= 0) return fromRow(row);
+  const now = Date.now();
+
+  if (!row.expires_at) {
+    const expiresAt = new Date(now + (days as number) * 24 * 60 * 60 * 1000).toISOString();
+    const { error } = await db()
+      .from("licenses")
+      .update({ expires_at: expiresAt, first_used_at: new Date(now).toISOString() })
+      .eq("id", row.id);
+    if (error) {
+      console.error("looptijd niet te starten:", error.message);
+      return fail("VERIFY_UNAVAILABLE");
+    }
+    return fromRow({ ...row, expires_at: expiresAt });
+  }
+
+  if (new Date(row.expires_at).getTime() <= now && row.tier_after) {
+    const { error } = await db()
+      .from("licenses")
+      .update({ tier: row.tier_after, expires_at: null, access_days: null, status_reason: "access period ended" })
+      .eq("id", row.id);
+    if (error) {
+      console.error("sleutel niet om te zetten na de looptijd:", error.message);
+      return fail("VERIFY_UNAVAILABLE");
+    }
+    return fromRow({ ...row, tier: row.tier_after, expires_at: null });
+  }
+  return fromRow(row);
 }
 
 function tierForPurchase(product: ProductRow, variants: unknown): Tier {
@@ -346,7 +385,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
 
   const { data: found, error } = await db()
     .from("licenses")
-    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at")
+    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at, access_days, tier_after")
     .eq("license_key", key)
     .maybeSingle();
   if (error) {
@@ -355,7 +394,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
   }
   const row = found as LicenseRow | null;
 
-  if (row && row.source !== "gumroad") return fromRow(row);
+  if (row && row.source !== "gumroad") return resolveManual(row);
   if (!row && !GUMROAD_KEY_RE.test(key)) return fail("INVALID_LICENSE");
 
   const age = row?.verified_at ? Date.now() - new Date(row.verified_at).getTime() : Number.POSITIVE_INFINITY;
