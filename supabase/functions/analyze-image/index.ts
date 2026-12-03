@@ -431,10 +431,16 @@ Deno.serve(async (req) => {
       : await reserveUsage(license.id, month, "analysis", analysisLimitFor(license));
     if (!reservation) return json({ error: "Server error", error_code: "SERVER_ERROR" }, 500);
     if (!reservation.success) {
+      // Proefsleutel (totaalgrens): de eigen scans zijn op, of de gezamenlijke pot van de reeks is vol.
+      // De code blijft QUOTA_EXCEEDED, zodat ook oudere versies van de extensie netjes hun limietvenster tonen.
+      const trialFull = license.totalCap != null;
       return json(
         {
-          error: en ? "Usage limit reached" : "Gebruikslimiet bereikt",
+          error: trialFull
+            ? (en ? "Your trial is full. Want more scans? Just ask us." : "Je proef is vol. Wil je meer scans? Vraag het ons.")
+            : (en ? "Usage limit reached" : "Gebruikslimiet bereikt"),
           error_code: "QUOTA_EXCEEDED",
+          trial_full: trialFull || undefined,
           usage: usageViewFor(license, reservation.count),
         },
         429,

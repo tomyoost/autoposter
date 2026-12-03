@@ -2,6 +2,7 @@ import { json, preflight, readJson } from "../_shared/http.ts";
 import { callGemini } from "../_shared/gemini.ts";
 import {
   currentMonth,
+  batchHasBudget,
   generationLimitFor,
   licenseErrorStatus,
   releaseUsage,
@@ -516,7 +517,11 @@ Deno.serve(async (req) => {
 
     // Eén tekstgeneratie reserveren
     const month = currentMonth();
-    const reservation = await reserveUsage(license.id, month, "generation", generationLimitFor(license));
+    // Proefsleutels: is de gezamenlijke pot van de reeks vol, dan ook geen AI-teksten meer (geen kosten).
+    const potFull = !(await batchHasBudget(license));
+    const reservation = potFull
+      ? { success: false, count: 0 }
+      : await reserveUsage(license.id, month, "generation", generationLimitFor(license));
     if (!reservation) return json({ error: "Server error", error_code: "SERVER_ERROR" }, 500);
     if (!reservation.success) {
       return json({
