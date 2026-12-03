@@ -31,7 +31,10 @@ const SiteFooter = () => (
       </nav>
       <div className="text-sm text-muted-foreground text-center md:text-right">
         <p>© 2026 {PRODUCT_NAME}</p>
-        <p className="text-xs">Niet verbonden aan Vinted.</p>
+        <p className="text-xs max-w-xs mx-auto md:mr-0">
+          {PRODUCT_NAME} is niet verbonden aan of goedgekeurd door Vinted. Jij plaatst je advertentie zelf en blijft
+          verantwoordelijk voor je account.
+        </p>
       </div>
     </div>
   </footer>
