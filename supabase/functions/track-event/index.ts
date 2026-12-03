@@ -31,7 +31,7 @@ const VALID_EVENTS = [
 
 const MAX_BODY_BYTES = 10 * 1024;
 const MAX_METADATA_CHARS = 2000;
-const VALID_TIERS = ['free', 'starter', 'pro'];
+const VALID_TIERS = ['trial', 'free', 'starter', 'pro'];
 
 /** Leest de body met een harde grens, ook als er geen Content-Length is meegestuurd. */
 async function readBody(req: Request): Promise<unknown | null> {

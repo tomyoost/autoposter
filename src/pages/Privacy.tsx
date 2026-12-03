@@ -120,6 +120,11 @@ const PolicyNl = () => (
           e-mailadres is afgeleid, samen met de datum van je aankoop. Daarmee zien we of dezelfde koper die maand al
           eerder kreeg. Het adres zelf bewaren we niet en we kunnen het uit die code niet teruglezen.
         </P>
+        <P>
+          Begin je zonder sleutel (de eerste twee advertenties), dan bewaren we twee van zulke onomkeerbare codes: één
+          van een willekeurig nummer dat de extensie bij het installeren maakt en één van je netwerkadres. Daarmee
+          geven we elke installatie één proef en houden we misbruik tegen. Het netwerkadres zelf bewaren we niet.
+        </P>
 
         <H3>Gebruiksgegevens</H3>
         <P>
@@ -304,6 +309,11 @@ const PolicyEn = () => (
           One exception: if you buy a bundle that includes a month of Starter, we store a one-way code derived from your
           email address, together with the date of your purchase. It lets us see whether the same buyer already received
           that month. We do not store the address itself and cannot read it back from that code.
+        </P>
+        <P>
+          If you start without a key (your first two listings), we store two such one-way codes: one derived from a
+          random number the extension creates when it is installed, and one derived from your network address. They
+          let us give each install one trial and stop abuse. We do not store the network address itself.
         </P>
 
         <H3>Usage data</H3>
