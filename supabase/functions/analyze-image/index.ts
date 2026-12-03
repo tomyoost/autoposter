@@ -4,7 +4,8 @@ import { getSetting } from "../_shared/db.ts";
 import {
   currentMonth,
   claimFreeRepeat,
-  enforcedLimit,
+  analysisLimitFor,
+  batchHasBudget,
   licenseErrorStatus,
   photosHash,
   readAnalysesUsed,
@@ -12,7 +13,7 @@ import {
   releaseUsage,
   reserveUsage,
   resolveLicense,
-  usageView,
+  usageViewFor,
 } from "../_shared/license.ts";
 import {
   type CatalogTree,
@@ -416,19 +417,25 @@ Deno.serve(async (req) => {
     // Dezelfde foto's binnen 10 minuten opnieuw: telt niet mee (hooguit 3 keer; de database telt zelf op)
     const month = currentMonth();
     const hash = await photosHash((imageList as string[]).slice(0, MAX_IMAGES_FOR_AI));
-    const freeRepeat = await claimFreeRepeat(license.id, hash).catch(() => false);
+    // Proefsleutels met een totaalgrens krijgen geen gratis herhaalscans: elke AI-analyse telt, zodat het
+    // aantal scans ook echt het aantal betaalde AI-aanroepen is.
+    const freeRepeat = license.totalCap != null ? false : await claimFreeRepeat(license.id, hash).catch(() => false);
+    // Gezamenlijke grens van de reeks waar de sleutel bij hoort (alle makers samen)
+    const overBudget = !freeRepeat && !(await batchHasBudget(license));
 
     // Eén analyse reserveren (atomisch, op de server)
     const reservation = freeRepeat
       ? { success: true, count: await readAnalysesUsed(license.id, month) }
-      : await reserveUsage(license.id, month, "analysis", enforcedLimit("analysis", license.tier));
+      : overBudget
+      ? { success: false, count: await readAnalysesUsed(license.id, month) }
+      : await reserveUsage(license.id, month, "analysis", analysisLimitFor(license));
     if (!reservation) return json({ error: "Server error", error_code: "SERVER_ERROR" }, 500);
     if (!reservation.success) {
       return json(
         {
           error: en ? "Usage limit reached" : "Gebruikslimiet bereikt",
           error_code: "QUOTA_EXCEEDED",
-          usage: usageView(license.tier, reservation.count),
+          usage: usageViewFor(license, reservation.count),
         },
         429,
       );
@@ -628,7 +635,7 @@ Deno.serve(async (req) => {
     console.log(`[${requestId}] analyse klaar: stap 1 ${s1Model} ${s1Ms} ms, stap 2 ${s2Model || "lexicaal"} ${s2Ms} ms, boom ${tree.source}`);
     if (freeRepeat) console.log(`[${requestId}] herhaalde scan, niet meegeteld`);
     else await rememberScan(license.id, hash).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
-    return json({ analysis, usage: usageView(license.tier, reservation.count), repeat: freeRepeat || undefined });
+    return json({ analysis, usage: usageViewFor(license, reservation.count), repeat: freeRepeat || undefined });
   } catch (error) {
     console.error(`[${requestId}] analyze-image fout:`, error instanceof Error ? error.message : error);
     if (reserved) await releaseUsage(reserved.licenseId, reserved.month, "analysis");

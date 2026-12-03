@@ -1,7 +1,7 @@
 // Controleert een licentiesleutel en geeft het gebruik van deze maand terug.
 // Telt zelf niets: analyses worden geteld in analyze-image.
 import { json, preflight, readJson } from "../_shared/http.ts";
-import { currentMonth, readAnalysesUsed, resolveLicense, usageView } from "../_shared/license.ts";
+import { currentMonth, readAnalysesUsed, resolveLicense, usageViewFor } from "../_shared/license.ts";
 
 Deno.serve(async (req) => {
   const early = preflight(req);
@@ -21,7 +21,7 @@ Deno.serve(async (req) => {
 
     const { license } = result;
     const used = await readAnalysesUsed(license.id, currentMonth());
-    return json({ valid: true, ...usageView(license.tier, used), expiresAt: license.expiresAt });
+    return json({ valid: true, ...usageViewFor(license, used), expiresAt: license.expiresAt });
   } catch (error) {
     console.error("verify-license fout:", error instanceof Error ? error.message : error);
     return json({ valid: false, error: "Server error", error_code: "SERVER_ERROR" }, 500);
