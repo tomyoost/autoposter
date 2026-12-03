@@ -75,12 +75,19 @@ interface LicenseRow {
   gumroad_product_id: string | null;
   verified_at: string | null;
   status_reason: string | null;
+  created_at?: string | null;
 }
 
 interface ProductRow {
   product_id: string;
   default_tier: Tier;
   variant_tiers: Array<{ match: string; tier: Tier }> | null;
+  /** Eenmalige aankoop met een vaste looptijd (bundel): zoveel dagen na de aankoop stopt de betaalde tier. */
+  access_days: number | null;
+  /** Tier na afloop van access_days. Leeg = de sleutel vervalt dan helemaal. */
+  tier_after: Tier | null;
+  /** De looptijd geldt één keer per koper: een latere aankoop van dezelfde koper krijgt meteen tier_after. */
+  once_per_buyer: boolean | null;
 }
 
 type GumroadOutcome =
@@ -93,6 +100,9 @@ type GumroadOutcome =
     saleId: string | null;
     accessUntil: string | null;
     uses: number | null;
+    /** Alleen bij producten met een vaste looptijd: aankoopmoment en een code van de koper (geen e-mailadres). */
+    purchasedAt?: string | null;
+    buyerHash?: string | null;
   }
   | { kind: "not_found" }
   | { kind: "unavailable" };
@@ -152,6 +162,61 @@ function membershipEnd(p: Record<string, unknown>): Date | null {
   return new Date(Math.min(...dates.map((d) => d.getTime())));
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Einde van de vaste looptijd van een eenmalige aankoop (bundel met 1 maand Starter).
+ * Telt vanaf het aankoopmoment bij Gumroad; ontbreekt dat, dan vanaf het moment dat wij de sleutel voor het eerst zagen.
+ * null = dit product heeft geen vaste looptijd.
+ */
+export function fixedAccessEnd(product: Pick<ProductRow, "access_days">, p: Record<string, unknown>, firstSeen: string | null): Date | null {
+  const days = product.access_days;
+  if (!Number.isInteger(days) || (days as number) <= 0) return null;
+  const candidates = [p.sale_timestamp, p.created_at, firstSeen];
+  for (const v of candidates) {
+    if (typeof v !== "string" || v.length === 0) continue;
+    const start = new Date(v);
+    if (!Number.isNaN(start.getTime())) return new Date(start.getTime() + (days as number) * DAY_MS);
+  }
+  return new Date(Date.now() + (days as number) * DAY_MS);
+}
+
+/**
+ * Onomkeerbare code van het e-mailadres van de koper, met de servicesleutel als geheim (HMAC-SHA-256).
+ * Alleen gebruikt om te zien of dezelfde koper de bundelmaand al had. Het e-mailadres zelf slaan we niet op.
+ */
+async function buyerHashFor(email: unknown): Promise<string | null> {
+  const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (typeof email !== "string" || !email.includes("@") || !secret) return null;
+  try {
+    const enc = new TextEncoder();
+    const hmacKey = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", hmacKey, enc.encode("bundel-koper:" + email.trim().toLowerCase()));
+    return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (e) {
+    console.error("kopercode niet te maken:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Had deze koper al een eerdere, niet terugbetaalde aankoop van een product met een vaste looptijd? */
+async function fixedAccessAlreadyUsed(buyerHash: string, key: string, purchasedAt: string, productIds: string[]): Promise<boolean> {
+  const { data, error } = await db()
+    .from("licenses")
+    .select("id")
+    .eq("buyer_hash", buyerHash)
+    .eq("is_active", true)
+    .neq("license_key", key)
+    .lt("purchased_at", purchasedAt)
+    .in("gumroad_product_id", productIds)
+    .limit(1);
+  if (error) {
+    console.error("eerdere bundelaankoop niet na te gaan:", error.message);
+    return false; // bij twijfel in het voordeel van de koper
+  }
+  return (data ?? []).length > 0;
+}
+
 function inactiveReason(p: Record<string, unknown>): string | null {
   if (p.refunded === true) return "refunded";
   if (p.chargebacked === true) return "chargeback";
@@ -165,10 +230,15 @@ function inactiveReason(p: Record<string, unknown>): string | null {
   return null;
 }
 
-async function verifyWithGumroad(key: string, preferredProductId: string | null, countUse: boolean): Promise<GumroadOutcome> {
+async function verifyWithGumroad(
+  key: string,
+  preferredProductId: string | null,
+  countUse: boolean,
+  firstSeen: string | null,
+): Promise<GumroadOutcome> {
   const { data, error } = await db()
     .from("gumroad_products")
-    .select("product_id, default_tier, variant_tiers")
+    .select("product_id, default_tier, variant_tiers, access_days, tier_after, once_per_buyer")
     .eq("is_active", true);
   const products = (data ?? []) as ProductRow[];
   if (error || products.length === 0) {
@@ -218,17 +288,46 @@ async function verifyWithGumroad(key: string, preferredProductId: string | null,
     }
 
     const purchase = body.purchase as Record<string, unknown>;
-    const reason = inactiveReason(purchase);
-    const end = membershipEnd(purchase);
+    let reason = inactiveReason(purchase);
+    let tier = tierForPurchase(product, purchase.variants);
+    let end = membershipEnd(purchase);
+
+    // Bundel: de betaalde tier geldt een vast aantal dagen vanaf de aankoop.
+    const fixedEnd = fixedAccessEnd(product, purchase, firstSeen);
+    let purchasedAt: string | null = null;
+    let buyerHash: string | null = null;
+    if (fixedEnd && reason === null) {
+      purchasedAt = new Date(fixedEnd.getTime() - (product.access_days as number) * DAY_MS).toISOString();
+      const running = fixedEnd.getTime() > Date.now();
+      let usedBefore = false;
+      if (product.once_per_buyer === true) {
+        buyerHash = await buyerHashFor(purchase.email);
+        if (buyerHash && running) {
+          const fixedIds = products.filter((x) => Number.isInteger(x.access_days)).map((x) => x.product_id);
+          usedBefore = await fixedAccessAlreadyUsed(buyerHash, key, purchasedAt, fixedIds);
+        }
+      }
+      if (running && !usedBefore) {
+        if (!end || fixedEnd.getTime() < end.getTime()) end = fixedEnd;
+      } else if (product.tier_after) {
+        tier = product.tier_after; // looptijd voorbij of al eerder gehad: de sleutel werkt door op de lagere tier
+        end = null;
+      } else {
+        reason = usedBefore ? "fixed access already used by this buyer" : "access period ended";
+      }
+    }
+
     return {
       kind: "found",
       active: reason === null,
       reason,
-      tier: tierForPurchase(product, purchase.variants),
+      tier,
       productId: product.product_id,
       saleId: (purchase.sale_id as string) || (purchase.id as string) || null,
       accessUntil: end && end.getTime() > Date.now() ? end.toISOString() : null,
       uses: typeof body.uses === "number" ? body.uses : null,
+      purchasedAt,
+      buyerHash,
     };
   }
   return unavailable ? { kind: "unavailable" } : { kind: "not_found" };
@@ -247,7 +346,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
 
   const { data: found, error } = await db()
     .from("licenses")
-    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason")
+    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at")
     .eq("license_key", key)
     .maybeSingle();
   if (error) {
@@ -268,7 +367,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
   if (!row && cachedMiss && Date.now() - cachedMiss < NOT_FOUND_CACHE_MS) return fail("INVALID_LICENSE");
 
   // Bij activeren telt Gumroad het aantal activaties mee (zo zien we gedeelde sleutels).
-  const outcome = await verifyWithGumroad(key, row?.gumroad_product_id ?? null, opts.refresh === true);
+  const outcome = await verifyWithGumroad(key, row?.gumroad_product_id ?? null, opts.refresh === true, row?.created_at ?? null);
   const now = new Date().toISOString();
 
   if (outcome.kind === "unavailable") {
@@ -300,6 +399,8 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
         status_reason: outcome.reason,
         expires_at: outcome.accessUntil,
         ...(outcome.uses !== null ? { gumroad_uses: outcome.uses } : {}),
+        ...(outcome.purchasedAt ? { purchased_at: outcome.purchasedAt } : {}),
+        ...(outcome.buyerHash ? { buyer_hash: outcome.buyerHash } : {}),
       },
       { onConflict: "license_key" },
     )
