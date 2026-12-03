@@ -280,7 +280,7 @@ function hideOnboarding() {
 }
 
 // Show limit reached modal ('analysis' = photo analyses, 'text' = AI descriptions)
-function showLimitModal(kind = 'analysis') {
+function showLimitModal(kind = 'analysis', opts = {}) {
   const modal = document.getElementById('limitModal');
   if (!modal) return;
   const t = window.i18n.t;
@@ -290,7 +290,13 @@ function showLimitModal(kind = 'analysis') {
   const made = Number(licenseData.usageCount) || Number(licenseData.usageLimit) || 0;
   const cta = modal.querySelector('.limit-modal-cta');
   const primary = document.getElementById('modalUpgradeBtn');
-  if (trial) {
+  if (opts.trialFull) {
+    // Trial key from us (for example a creator key): its scans are used up, or the shared pot is empty
+    if (title) title.textContent = t('makerFullTitle');
+    if (text) text.textContent = t('makerFullText');
+    if (cta) cta.textContent = t('makerFullCta');
+    if (primary) primary.textContent = t('upgradeNow');
+  } else if (trial) {
     // End of the scans without a key: the next step is the free key, not a paid plan
     if (title) title.textContent = t('trialLimitTitle').replace('{n}', made);
     if (text) text.textContent = t('trialLimitText');
@@ -1513,7 +1519,7 @@ async function handleAnalyzeImage(retryCount = 0) {
           licenseData = { ...licenseData, canUseAI: false, usageLeft: 0 };
           updateUsageBanner();
         }
-        showLimitModal();
+        showLimitModal('analysis', { trialFull: data.trial_full === true });
         if (typeof trackEvent === 'function') trackEvent('limit_reached');
         return;
       }
@@ -2379,7 +2385,8 @@ function saveImages() {
 async function handleOpenVinted() {
   await writePastePayload(currentPasteText(getFormData()));
   const { lastVintedOrigin } = await chrome.storage.local.get(['lastVintedOrigin']);
-  const origin = AP_CONFIG.VINTED_ORIGINS.includes(lastVintedOrigin) ? lastVintedOrigin : AP_CONFIG.DEFAULT_VINTED_ORIGIN;
+  // Not seen on any Vinted site yet: pick the site that fits the browser language (a US user gets vinted.com)
+  const origin = AP_CONFIG.VINTED_ORIGINS.includes(lastVintedOrigin) ? lastVintedOrigin : AP_CONFIG.defaultOriginFor(navigator.language);
   chrome.tabs.create({ url: `${origin}/items/new` });
 }
 

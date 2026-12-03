@@ -71,6 +71,21 @@ const AP_CONFIG = (() => {
     },
     // Fallback when we don't know which Vinted country site the user uses.
     DEFAULT_VINTED_ORIGIN: 'https://www.vinted.nl',
+    /**
+     * Vinted site to open when we have not yet seen which one the user uses: the one that fits the browser
+     * language (en-US -> vinted.com, en-GB -> vinted.co.uk, fr -> vinted.fr). Unknown -> DEFAULT_VINTED_ORIGIN.
+     */
+    defaultOriginFor(locale) {
+      const byRegion = { US: 'com', GB: 'co.uk', AU: 'com.au', IE: 'ie', NL: 'nl', BE: 'be', FR: 'fr', DE: 'de', AT: 'at', LU: 'lu',
+        ES: 'es', IT: 'it', PL: 'pl', PT: 'pt', CZ: 'cz', SK: 'sk', HU: 'hu', RO: 'ro', SE: 'se', DK: 'dk', FI: 'fi',
+        LT: 'lt', LV: 'lv', EE: 'ee', HR: 'hr', GR: 'gr', SI: 'si' };
+      const byLanguage = { en: 'com', nl: 'nl', fr: 'fr', de: 'de', es: 'es', it: 'it', pl: 'pl', pt: 'pt', cs: 'cz', sk: 'sk',
+        hu: 'hu', ro: 'ro', sv: 'se', da: 'dk', fi: 'fi', lt: 'lt', lv: 'lv', et: 'ee', hr: 'hr', el: 'gr', sl: 'si' };
+      const parts = String(locale || '').replace('_', '-').split('-');
+      const tld = byRegion[(parts[1] || '').toUpperCase()] || byLanguage[(parts[0] || '').toLowerCase()];
+      const origin = tld ? `https://www.vinted.${tld}` : this.DEFAULT_VINTED_ORIGIN;
+      return this.VINTED_ORIGINS.includes(origin) ? origin : this.DEFAULT_VINTED_ORIGIN;
+    },
 
     // true = admin/debug panel (Ctrl+Shift+D), Vinted debug button and verbose console logging.
     // Must be false in every build that goes to the Chrome Web Store.
