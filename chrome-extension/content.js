@@ -73,6 +73,8 @@ const PLATFORM_SELECTORS = {
       '[class*="Cell"] button'
     ],
     uploadZone: [
+      // Vinted's own photo input first, so another file input earlier on the page is never picked by mistake
+      'input[type="file"][data-testid="add-photos-input"]',
       'input[type="file"][accept*="image"]',
       '[data-testid="photo-upload"]',
       '.upload-dropzone',
