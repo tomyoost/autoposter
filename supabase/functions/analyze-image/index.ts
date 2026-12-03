@@ -3,8 +3,8 @@ import { callGemini } from "../_shared/gemini.ts";
 import { getSetting } from "../_shared/db.ts";
 import {
   currentMonth,
+  claimFreeRepeat,
   enforcedLimit,
-  isFreeRepeat,
   licenseErrorStatus,
   photosHash,
   readAnalysesUsed,
@@ -62,6 +62,8 @@ interface Stage1 {
   cutCertainty?: string;
 }
 
+/** Hoogste aantal tekens aan categorieregels dat naar stap 2 mag (kostengrens). */
+const MAX_STAGE2_CHARS = 200_000;
 const TARGET_GROUPS = ["women", "men", "unisex_adult", "girls", "boys", "baby", "kids_unisex", "not_fashion"];
 // v2: wie het artikel draagt wordt in code beslist uit vaste bewijsvelden, niet uit één losse AI-keuze
 const AUDIENCE_CHOICES = ["auto", "women", "men", "kids"];
@@ -366,6 +368,9 @@ Deno.serve(async (req) => {
 
   const requestId = crypto.randomUUID().slice(0, 8);
   let reserved: { licenseId: string; month: string } | null = null;
+  // Na een betaalde stap 1: wie en welke foto's, zodat een fout daarna de scan als herhaalscan bewaart.
+  let paidLicenseId: string | null = null;
+  let paidHash: string | null = null;
 
   try {
     const parsed = await readJson(req, 16 * 1024 * 1024);
@@ -405,10 +410,13 @@ Deno.serve(async (req) => {
     }
     const { license } = result;
 
-    // Dezelfde foto's binnen 10 minuten opnieuw: telt niet mee
+    // Is de gebruiker al weg voordat er iets is geteld of de AI is begonnen: stoppen, het kost niets.
+    if (req.signal.aborted) return json({ error: "Client went away", error_code: "CLIENT_GONE" }, 499);
+
+    // Dezelfde foto's binnen 10 minuten opnieuw: telt niet mee (hooguit 3 keer; de database telt zelf op)
     const month = currentMonth();
     const hash = await photosHash((imageList as string[]).slice(0, MAX_IMAGES_FOR_AI));
-    const freeRepeat = await isFreeRepeat(license.id, hash).catch(() => false);
+    const freeRepeat = await claimFreeRepeat(license.id, hash).catch(() => false);
 
     // Eén analyse reserveren (atomisch, op de server)
     const reservation = freeRepeat
@@ -482,6 +490,13 @@ Deno.serve(async (req) => {
       return aiError(language, lastCode, lastStatus);
     }
     const s1Ms = Date.now() - started;
+    // Stap 1 is gelukt en betaald: vanaf hier geeft een fout de scan niet meer terug (anders kan iemand met
+    // een rare invoer onbeperkt betaalde AI-aanroepen doen). Dezelfde foto's opnieuw is wel gratis (herhaalscan).
+    if (reserved) {
+      paidLicenseId = license.id;
+      paidHash = hash;
+    }
+    reserved = null;
 
     // ---------- Stap 2: de exacte categorie uit de echte Vinted-lijst ----------
     // Hoofdcategorieën uit stap 1: id's, of (soms) namen
@@ -496,8 +511,12 @@ Deno.serve(async (req) => {
       rootIds = [ROOT_FOR[audience.group]];
     }
     // Onbekend: geen AI over de hele boom (te groot en traag), maar de noodkeuze over alle eindcategorieën
-    const skipAiChoice = rootIds.length === 0;
-    const { lines, ids: candidateIds } = leafLines(tree, skipAiChoice ? tree.roots : rootIds);
+    const { lines, ids: candidateIds } = leafLines(tree, rootIds.length === 0 ? tree.roots : rootIds);
+    // Grens op de lijst voor stap 2: de echte Vinted-boom geeft hooguit ±100.000 tekens (2 hoofdcategorieën).
+    // Een meegestuurde boom die groter is (misbruik of fout) gaat niet naar de AI, maar naar de noodkeuze.
+    const tooLong = lines.length > MAX_STAGE2_CHARS;
+    if (tooLong) console.warn(`[${requestId}] stap 2 overgeslagen: lijst ${lines.length} tekens (${tree.source})`);
+    const skipAiChoice = rootIds.length === 0 || tooLong;
     const guess = [str(s1.categoryGuess), str(s1.itemType)].filter(Boolean).join(" | ");
 
     let catalogId: number | null = null;
@@ -535,10 +554,14 @@ Deno.serve(async (req) => {
     if (catalogId === null) catalogId = lexicalBestLeaf(tree, candidateIds, guess);
     const s2Ms = Date.now() - started - s1Ms;
 
-    // Is de gebruiker intussen weg (popup gesloten), dan telt deze analyse niet.
+    // Is de gebruiker intussen weg (popup gesloten)? De AI heeft het werk dan al gedaan en wij hebben ervoor
+    // betaald, dus de scan blijft meegeteld. Dezelfde foto's opnieuw binnen 10 minuten is gratis (herhaalscan),
+    // zodat weglopen de klant niets kost. Zo kan niemand onbeperkt analyses laten draaien door steeds de
+    // verbinding te verbreken.
     if (req.signal.aborted) {
-      if (reserved) await releaseUsage(reserved.licenseId, reserved.month, "analysis");
+      if (!freeRepeat) await rememberScan(license.id, hash).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
       reserved = null;
+      console.log(`[${requestId}] gebruiker weg na de analyse: ${freeRepeat ? "herhaalscan" : "meegeteld, herhaling gratis"}`);
       return json({ error: "Client went away", error_code: "CLIENT_GONE" }, 499);
     }
 
@@ -603,12 +626,13 @@ Deno.serve(async (req) => {
     };
 
     console.log(`[${requestId}] analyse klaar: stap 1 ${s1Model} ${s1Ms} ms, stap 2 ${s2Model || "lexicaal"} ${s2Ms} ms, boom ${tree.source}`);
-    await rememberScan(license.id, hash, freeRepeat).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
     if (freeRepeat) console.log(`[${requestId}] herhaalde scan, niet meegeteld`);
+    else await rememberScan(license.id, hash).catch((e) => console.warn(`[${requestId}] herhaling niet bewaard: ${e}`));
     return json({ analysis, usage: usageView(license.tier, reservation.count), repeat: freeRepeat || undefined });
   } catch (error) {
     console.error(`[${requestId}] analyze-image fout:`, error instanceof Error ? error.message : error);
     if (reserved) await releaseUsage(reserved.licenseId, reserved.month, "analysis");
+    else if (paidLicenseId && paidHash) await rememberScan(paidLicenseId, paidHash).catch(() => {});
     return json({ error: "Unknown error", error_code: "UNKNOWN_ERROR" }, 500);
   }
 });
