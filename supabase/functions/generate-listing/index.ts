@@ -2,7 +2,7 @@ import { json, preflight, readJson } from "../_shared/http.ts";
 import { callGemini } from "../_shared/gemini.ts";
 import {
   currentMonth,
-  enforcedLimit,
+  generationLimitFor,
   licenseErrorStatus,
   releaseUsage,
   reserveUsage,
@@ -516,7 +516,7 @@ Deno.serve(async (req) => {
 
     // Eén tekstgeneratie reserveren
     const month = currentMonth();
-    const reservation = await reserveUsage(license.id, month, "generation", enforcedLimit("generation", license.tier));
+    const reservation = await reserveUsage(license.id, month, "generation", generationLimitFor(license));
     if (!reservation) return json({ error: "Server error", error_code: "SERVER_ERROR" }, 500);
     if (!reservation.success) {
       return json({

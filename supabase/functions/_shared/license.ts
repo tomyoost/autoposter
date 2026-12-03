@@ -61,6 +61,12 @@ export interface ResolvedLicense {
   id: string;
   tier: Tier;
   expiresAt: string | null;
+  /** Proefsleutel met een totaal aantal scans voor de hele looptijd (niet per kalendermaand). */
+  totalCap?: number | null;
+  /** Scans van deze sleutel in eerdere kalendermaanden (alleen gevuld bij totalCap). */
+  usedBefore?: number;
+  /** Reeks waar de sleutel bij hoort (bijvoorbeeld de makers van december); voor de gezamenlijke grens. */
+  batch?: string | null;
 }
 
 export type ResolveResult =
@@ -77,6 +83,12 @@ interface LicenseRow {
   verified_at: string | null;
   status_reason: string | null;
   created_at?: string | null;
+  /** Handmatige sleutel met een vaste looptijd (bijvoorbeeld een gratis maand voor een maker). */
+  access_days?: number | null;
+  tier_after?: Tier | null;
+  /** Hoogste aantal scans in totaal zolang de looptijd loopt. Leeg = de gewone maandgrens van de tier. */
+  total_cap?: number | null;
+  batch?: string | null;
 }
 
 interface ProductRow {
@@ -134,10 +146,115 @@ export function licenseErrorStatus(code: LicenseErrorCode): number {
   return 403;
 }
 
-function fromRow(row: LicenseRow): ResolveResult {
+function fromRow(row: LicenseRow, usedBefore = 0): ResolveResult {
   if (!row.is_active) return fail("LICENSE_INACTIVE");
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return fail("LICENSE_EXPIRED");
-  return { ok: true, license: { id: row.id, tier: row.tier, expiresAt: row.expires_at } };
+  const license: ResolvedLicense = { id: row.id, tier: row.tier, expiresAt: row.expires_at };
+  if (Number.isInteger(row.total_cap) && (row.total_cap as number) > 0) {
+    license.totalCap = row.total_cap as number;
+    license.usedBefore = usedBefore;
+    license.batch = row.batch ?? null;
+  }
+  return { ok: true, license };
+}
+
+/** Scans van deze sleutel in kalendermaanden vóór de huidige (voor sleutels met een totaalgrens). */
+async function scansBeforeThisMonth(licenseId: string): Promise<number> {
+  const { data, error } = await db()
+    .from("license_usage")
+    .select("listings_count")
+    .eq("license_id", licenseId)
+    .lt("month_year", currentMonth());
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Array<{ listings_count: number | null }>).reduce((sum, r) => sum + (r.listings_count ?? 0), 0);
+}
+
+/** Grens voor analyses in deze kalendermaand: de maandgrens van de tier, of wat er nog over is van de totaalgrens. */
+export function analysisLimitFor(license: ResolvedLicense): number {
+  if (license.totalCap == null) return enforcedLimit("analysis", license.tier);
+  return Math.max(0, license.totalCap - (license.usedBefore ?? 0));
+}
+
+/** Grens voor AI-teksten per maand. Proefsleutels: drie keer hun aantal scans, zodat ook dat niet uit de hand loopt. */
+export function generationLimitFor(license: ResolvedLicense): number {
+  if (license.totalCap == null) return enforcedLimit("generation", license.tier);
+  return license.totalCap * 3;
+}
+
+/**
+ * Gezamenlijke grens voor een reeks proefsleutels (app_settings.batch_budgets: { "<reeks>": <aantal scans> }).
+ * true = er mag nog een scan bij. Staat er geen grens voor de reeks, dan geldt alleen de grens per sleutel.
+ * Lukt het tellen niet, dan false: bij een harde kostengrens liever een scan te weinig dan te veel.
+ */
+export async function batchHasBudget(license: ResolvedLicense): Promise<boolean> {
+  if (license.totalCap == null || !license.batch) return true;
+  const budgets = await getSetting<Record<string, unknown> | null>("batch_budgets", null);
+  const max = budgets ? budgets[license.batch] : undefined;
+  if (!Number.isInteger(max)) return true;
+  const { data, error } = await db().rpc("capped_scans_total", { p_batch: license.batch });
+  if (error || !Number.isInteger(data)) {
+    console.error("gezamenlijke grens niet te tellen:", error?.message ?? "geen getal");
+    return false;
+  }
+  return (data as number) < (max as number);
+}
+
+/** Wat de klant ziet: per maand, of bij een totaalgrens het totaal over de hele looptijd. */
+export function usageViewFor(license: ResolvedLicense, usedThisMonth: number): UsageView {
+  if (license.totalCap == null) return usageView(license.tier, usedThisMonth);
+  const total = (license.usedBefore ?? 0) + usedThisMonth;
+  return {
+    tier: license.tier,
+    usageCount: total,
+    usageLimit: license.totalCap,
+    usageLeft: Math.max(0, license.totalCap - total),
+    canUseAI: total < license.totalCap,
+  };
+}
+
+/**
+ * Handmatige sleutel met een vaste looptijd: de looptijd start bij het eerste gebruik (niet bij het aanmaken),
+ * en na afloop werkt de sleutel door op tier_after. Zonder access_days gedraagt de sleutel zich zoals altijd.
+ */
+async function resolveManual(row: LicenseRow): Promise<ResolveResult> {
+  const days = row.access_days;
+  if (!row.is_active || !Number.isInteger(days) || (days as number) <= 0) return fromRow(row);
+  const now = Date.now();
+
+  if (!row.expires_at) {
+    const expiresAt = new Date(now + (days as number) * 24 * 60 * 60 * 1000).toISOString();
+    const { error } = await db()
+      .from("licenses")
+      .update({ expires_at: expiresAt, first_used_at: new Date(now).toISOString() })
+      .eq("id", row.id);
+    if (error) {
+      console.error("looptijd niet te starten:", error.message);
+      return fail("VERIFY_UNAVAILABLE");
+    }
+    return fromRow({ ...row, expires_at: expiresAt });
+  }
+
+  if (new Date(row.expires_at).getTime() <= now && row.tier_after) {
+    const { error } = await db()
+      .from("licenses")
+      .update({ tier: row.tier_after, expires_at: null, access_days: null, total_cap: null, status_reason: "access period ended" })
+      .eq("id", row.id);
+    if (error) {
+      console.error("sleutel niet om te zetten na de looptijd:", error.message);
+      return fail("VERIFY_UNAVAILABLE");
+    }
+    return fromRow({ ...row, tier: row.tier_after, expires_at: null, total_cap: null });
+  }
+  // Totaalgrens: tel de scans uit eerdere kalendermaanden mee. Lukt dat niet, dan liever geen toegang dan te veel.
+  if (Number.isInteger(row.total_cap) && (row.total_cap as number) > 0) {
+    try {
+      return fromRow(row, await scansBeforeThisMonth(row.id));
+    } catch (e) {
+      console.error("eerdere scans niet te tellen:", e instanceof Error ? e.message : e);
+      return fail("VERIFY_UNAVAILABLE");
+    }
+  }
+  return fromRow(row);
 }
 
 function tierForPurchase(product: ProductRow, variants: unknown): Tier {
@@ -353,7 +470,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
 
   const { data: found, error } = await db()
     .from("licenses")
-    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at")
+    .select("id, tier, is_active, expires_at, source, gumroad_product_id, verified_at, status_reason, created_at, access_days, tier_after, total_cap, batch")
     .eq("license_key", key)
     .maybeSingle();
   if (error) {
@@ -362,7 +479,7 @@ export async function resolveLicense(rawKey: unknown, opts: { refresh?: boolean 
   }
   const row = found as LicenseRow | null;
 
-  if (row && row.source !== "gumroad") return fromRow(row);
+  if (row && row.source !== "gumroad") return resolveManual(row);
   if (!row && !GUMROAD_KEY_RE.test(key)) return fail("INVALID_LICENSE");
 
   const age = row?.verified_at ? Date.now() - new Date(row.verified_at).getTime() : Number.POSITIVE_INFINITY;
