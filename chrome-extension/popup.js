@@ -1206,7 +1206,7 @@ function renderImagePreviews() {
     preview.dataset.index = index;
     preview.innerHTML = `
       <div class="drag-handle" title="Drag to reorder">⠿</div>
-      <img src="${img.data}" alt="${img.name}" data-index="${index}">
+      <img alt="" data-index="${index}">
       <div class="image-actions">
         <button type="button" class="btn-img-action btn-download" data-index="${index}" title="Download" aria-label="Download">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg>
@@ -1215,6 +1215,10 @@ function renderImagePreviews() {
       <button type="button" class="remove-image" data-index="${index}" aria-label="Verwijder foto">×</button>
       <span class="image-index">${index + 1}</span>
     `;
+    // Bestandsnaam en foto via de DOM zetten, niet in innerHTML (een bestandsnaam met " of < breekt anders de opmaak).
+    const previewImg = preview.querySelector('img');
+    previewImg.src = img.data;
+    previewImg.alt = img.name || '';
     
     // Drag events
     preview.addEventListener('dragstart', (e) => {
