@@ -27,6 +27,9 @@ const VALID_EVENTS = [
   'error_occurred',
   'paste_completed',
   'license_activated',
+  // 1.2.8: starten zonder sleutel en de knop naar de gratis sleutel
+  'trial_started',
+  'free_key_clicked',
 ];
 
 const MAX_BODY_BYTES = 10 * 1024;
